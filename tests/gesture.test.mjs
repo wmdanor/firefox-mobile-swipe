@@ -32,7 +32,14 @@ function createMockBrowser(options = {}) {
         touchAction: "auto",
         direction: "ltr",
       };
-      this.style = { cssText: "", opacity: "", transform: "" };
+      this.style = {
+        cssText: "",
+        opacity: "",
+        transform: "",
+        transition: "",
+        willChange: "",
+        overflowX: "",
+      };
       this.className = "";
       this._classes = new Set();
       this.classList = {
@@ -154,9 +161,18 @@ function createMockBrowser(options = {}) {
   };
   windowObj.top = options.inIframe ? {} : windowObj;
 
+  let vibrateCalls = [];
+  const navigatorObj = {
+    vibrate: (ms) => {
+      vibrateCalls.push(ms);
+      return true;
+    },
+  };
+
   vm.runInNewContext(CONTENT_JS, {
     window: windowObj,
     document,
+    navigator: navigatorObj,
     Element: MockElement,
     HTMLElement: MockHTMLElement,
     ShadowRoot: MockShadowRoot,
@@ -208,13 +224,15 @@ function createMockBrowser(options = {}) {
     get forwardCount() {
       return forwardCount;
     },
+    get vibrateCalls() {
+      return vibrateCalls;
+    },
     setScale: (s) => {
       viewportScale = s;
     },
     setSelectionCollapsed: (c) => {
       selectionCollapsed = c;
     },
-    hasActiveMoveListener: () => (windowListeners.get("touchmove")?.size || 0) > 0,
   };
 }
 
@@ -237,31 +255,41 @@ test("manifest.json adheres to minimal MV3 Firefox Android requirements", () => 
   assert.ok(manifest.browser_specific_settings.gecko_android);
 });
 
-test("swipe right from left edge navigates back, centers vertically, and mounts closed Shadow DOM", () => {
+test("swipe right from left edge blocks scroll, slides screen, vibrates on arm, centers vertically, and navigates back", () => {
   const env = createMockBrowser({ height: 800 });
   env.dispatch("touchstart", env.touchEvent([touch(24, 140)]));
-  assert.equal(env.hasActiveMoveListener(), true);
 
-  env.dispatch("touchmove", env.touchEvent([touch(60, 142)]));
-  env.dispatch("touchmove", env.touchEvent([touch(150, 144)]));
+  const move1 = env.touchEvent([touch(60, 142)]);
+  env.dispatch("touchmove", move1);
+  assert.equal(move1.defaultPrevented, true);
+  assert.deepEqual(env.vibrateCalls, []);
+
+  const move2 = env.touchEvent([touch(150, 144)]);
+  env.dispatch("touchmove", move2);
+  assert.equal(move2.defaultPrevented, true);
+  assert.deepEqual(env.vibrateCalls, [10]);
   env.flushRaf();
 
   assert.equal(env.rootEl.children.length, 1);
   assert.equal(env.rootEl.children[0]._shadow.mode, "closed");
   const pill = env.rootEl.children[0]._shadow.children[1];
-  // Centered vertically on 800px viewport with 44px pill: (800 - 44) / 2 = 378.0px
-  assert.match(pill.style.transform, /, 378\.0px, 0\)/);
+  // Centered vertically on 800px viewport with 36px pill: (800 - 36) / 2 = 382.0px
+  assert.match(pill.style.transform, /, 382\.0px, 0\)/);
+  assert.match(env.bodyEl.style.transform, /^translate3d\([1-9]/);
 
   env.dispatch("touchend", env.touchEvent([], [touch(150, 144)]));
   assert.equal(env.backCount, 1);
   assert.equal(env.forwardCount, 0);
-  assert.equal(env.hasActiveMoveListener(), false);
+  // Restores body transform cleanly after animation completes
+  assert.equal(env.bodyEl.style.transform, "");
 });
 
 test("swipe left from right edge is suppressed when there is no forward history", () => {
   const env = createMockBrowser({ canGoForward: false, historyLength: 2 });
   env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const move = env.touchEvent([touch(250, 400)]);
+  env.dispatch("touchmove", move);
+  assert.equal(move.defaultPrevented, false);
   assert.equal(env.rootEl.children.length, 0);
 });
 
@@ -280,7 +308,6 @@ test("cross-origin bfcache restore enables forward swipe cleanly", () => {
   const env = createMockBrowser({ canGoForward: false, historyLength: 2 });
   env.dispatch("pageshow", { persisted: true });
   env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
-  assert.equal(env.hasActiveMoveListener(), true);
   env.dispatch("touchmove", env.touchEvent([touch(250, 400)]));
   env.dispatch("touchend", env.touchEvent([], [touch(250, 400)]));
   assert.equal(env.forwardCount, 1);
@@ -305,12 +332,13 @@ test("short swipe below trigger threshold cancels navigation", () => {
   assert.equal(env.backCount, 0);
 });
 
-test("vertical scroll cancels before locking", () => {
+test("vertical scroll cancels before locking and does not block scrolling", () => {
   const env = createMockBrowser();
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
-  env.dispatch("touchmove", env.touchEvent([touch(24, 430)]));
+  const move = env.touchEvent([touch(24, 430)]);
+  env.dispatch("touchmove", move);
 
-  assert.equal(env.hasActiveMoveListener(), false);
+  assert.equal(move.defaultPrevented, false);
   env.dispatch("touchend", env.touchEvent([], [touch(24, 430)]));
   assert.equal(env.backCount, 0);
 });
@@ -321,7 +349,9 @@ test("multitouch mid-swipe cancels navigation", () => {
   env.dispatch("touchmove", env.touchEvent([touch(160, 400, 1)]));
   env.dispatch("touchstart", env.touchEvent([touch(160, 400, 1), touch(220, 450, 2)]));
 
-  assert.equal(env.hasActiveMoveListener(), false);
+  const afterMove = env.touchEvent([touch(180, 400, 1)]);
+  env.dispatch("touchmove", afterMove);
+  assert.equal(afterMove.defaultPrevented, false);
   env.dispatch("touchend", env.touchEvent([], [touch(160, 400, 1)]));
   assert.equal(env.backCount, 0);
 });
@@ -329,13 +359,17 @@ test("multitouch mid-swipe cancels navigation", () => {
 test("pinch-zoomed viewport blocks activation", () => {
   const env = createMockBrowser({ scale: 1.4 });
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const move = env.touchEvent([touch(160, 400)]);
+  env.dispatch("touchmove", move);
+  assert.equal(move.defaultPrevented, false);
 });
 
 test("active text selection blocks activation", () => {
   const env = createMockBrowser({ selectionCollapsed: false });
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const move = env.touchEvent([touch(160, 400)]);
+  env.dispatch("touchmove", move);
+  assert.equal(move.defaultPrevented, false);
 });
 
 test("horizontally scrollable LTR container yields until scroll boundary", () => {
@@ -349,13 +383,17 @@ test("horizontally scrollable LTR container yields until scroll boundary", () =>
   });
 
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)], null, scroller));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const blockedMove = env.touchEvent([touch(140, 400)], null, scroller);
+  env.dispatch("touchmove", blockedMove);
+  assert.equal(blockedMove.defaultPrevented, false);
 
   scroller.scrollLeft = 0;
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)], null, scroller));
-  assert.equal(env.hasActiveMoveListener(), true);
+  const allowedMove = env.touchEvent([touch(140, 400)], null, scroller);
+  env.dispatch("touchmove", allowedMove);
+  assert.equal(allowedMove.defaultPrevented, true);
   env.dispatch("touchcancel", env.touchEvent([], null, scroller));
-  assert.equal(env.hasActiveMoveListener(), false);
+  assert.equal(env.bodyEl.style.transform, "");
 });
 
 test("carousel with touch-action: pan-y and range inputs block activation", () => {
@@ -370,10 +408,14 @@ test("carousel with touch-action: pan-y and range inputs block activation", () =
   });
 
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)], null, carousel));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const moveCarousel = env.touchEvent([touch(140, 400)], null, carousel);
+  env.dispatch("touchmove", moveCarousel);
+  assert.equal(moveCarousel.defaultPrevented, false);
 
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)], null, slider));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const moveSlider = env.touchEvent([touch(140, 400)], null, slider);
+  env.dispatch("touchmove", moveSlider);
+  assert.equal(moveSlider.defaultPrevented, false);
 });
 
 test("non-HTML root (e.g. raw SVG document) navigates without throwing", () => {
@@ -388,5 +430,7 @@ test("non-HTML root (e.g. raw SVG document) navigates without throwing", () => {
 test("does not initialize inside iframes", () => {
   const env = createMockBrowser({ inIframe: true });
   env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
-  assert.equal(env.hasActiveMoveListener(), false);
+  const move = env.touchEvent([touch(150, 400)]);
+  env.dispatch("touchmove", move);
+  assert.equal(move.defaultPrevented, false);
 });
