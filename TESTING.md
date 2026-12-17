@@ -7,8 +7,8 @@ Use this checklist to verify gesture behavior, conflict handling, and edge cases
 - [ ] **Back navigation**: Visit Page A -> click link to Page B -> swipe right from the left edge past the trigger threshold (`100 px`) -> indicator turns armed (accent color, slight scale-up) -> release -> navigates back to Page A.
 - [ ] **Forward navigation**: From Page A (after going back from Page B) -> swipe left from the right edge past the trigger threshold -> indicator turns armed -> release -> navigates forward to Page B.
 - [ ] **Smooth tracking**: Indicator smoothly slides out from the corresponding edge in sync with finger movement and slows down with rubber-band resistance past the trigger distance.
-- [ ] **Vertical placement**: Indicator appears near the vertical touch position, clamped comfortably away from the top and bottom screen edges.
-- [ ] **No history boundary**: On a newly opened tab with no previous or next history entry, swiping back or forward completes cleanly as a no-op without errors or a stuck indicator.
+- [ ] **Vertical placement**: Regardless of where your finger touches vertically along the edge, the indicator always appears centered vertically in the middle of the screen (Chromium-style).
+- [ ] **No history boundary**: On a newly opened page or after clicking a new link (no forward history), swiping left from the right edge does **not** display the forward indicator.
 
 ## 2. Gesture Cancellation
 

@@ -38,11 +38,14 @@
 
     MAX_VIEWPORT_SCALE: 1.05,
     INDICATOR_SIZE_PX: 44,
-    INDICATOR_MARGIN_Y_PX: 72,
     RETRACT_DURATION_MS: 180,
   });
 
   const SVG_NS = "http://www.w3.org/2000/svg";
+
+  // --- History availability tracking (in-memory only, zero storage) ---
+  let leftViaBack = false;
+  let hasCrossOriginForward = detectInitialCrossOriginForward();
 
   // --- Gesture state ---
   let state = "idle"; // "idle" | "pending" | "active"
@@ -60,6 +63,70 @@
   let indicatorPill = null;
   let indicatorPath = null;
   let hideTimerId = 0;
+
+  function detectInitialCrossOriginForward() {
+    if (window.history && window.history.length <= 1) {
+      return false;
+    }
+    const nav = window.navigation;
+    if (nav && typeof nav.canGoForward === "boolean") {
+      if (nav.canGoForward) {
+        return true;
+      }
+      // Navigation API only reports same-origin entries; if this document loaded
+      // via a cross-origin back/forward traverse, activation.from is null.
+      if (
+        nav.activation &&
+        nav.activation.navigationType === "traverse" &&
+        nav.activation.from === null
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    // Fallback when Navigation API is unavailable: only treat back_forward
+    // document loads as potentially having forward history.
+    if (
+      window.performance &&
+      typeof window.performance.getEntriesByType === "function"
+    ) {
+      const entries = window.performance.getEntriesByType("navigation");
+      if (entries && entries.length > 0) {
+        return entries[0].type === "back_forward";
+      }
+    }
+    return false;
+  }
+
+  function canNavigate(candidateDirection) {
+    if (candidateDirection === "forward") {
+      if (window.history && window.history.length <= 1) {
+        return false;
+      }
+      if (
+        window.navigation &&
+        typeof window.navigation.canGoForward === "boolean" &&
+        window.navigation.canGoForward
+      ) {
+        return true;
+      }
+      return hasCrossOriginForward;
+    }
+
+    if (candidateDirection === "back") {
+      if (
+        window.navigation &&
+        typeof window.navigation.canGoBack === "boolean" &&
+        window.navigation.canGoBack
+      ) {
+        return true;
+      }
+      return !window.history || window.history.length > 1;
+    }
+
+    return false;
+  }
 
   function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
@@ -206,20 +273,20 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(255, 255, 255, 0.94);
-        color: #1e293b;
-        box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(0, 0, 0, 0.08);
+        background: #ffffff;
+        color: #5f6368;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
         opacity: 0;
-        transform: translate3d(-100px, 0, 0) scale(0.8);
+        transform: translate3d(-100px, 0, 0) scale(0.85);
         will-change: transform, opacity;
         pointer-events: none;
         user-select: none;
         transition: background-color 120ms ease, color 120ms ease;
       }
       .pill.armed {
-        background: #0060df;
-        color: #ffffff;
-        box-shadow: 0 4px 16px rgba(0, 96, 223, 0.42);
+        background: #d3e3fd;
+        color: #0b57d0;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
       }
       .pill.retracting {
         transition: transform ${CONFIG.RETRACT_DURATION_MS}ms ease-out,
@@ -234,14 +301,14 @@
       }
       @media (prefers-color-scheme: dark) {
         .pill {
-          background: rgba(30, 41, 59, 0.94);
-          color: #f8fafc;
-          box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.12);
+          background: #303134;
+          color: #9aa0a6;
+          box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
         }
         .pill.armed {
-          background: #38bdf8;
-          color: #0f172a;
-          box-shadow: 0 4px 16px rgba(56, 189, 248, 0.45);
+          background: #3c4a61;
+          color: #d3e3fd;
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -308,18 +375,14 @@
     const travel = computeRubberBandTravel(currentDirectionalDx);
     const progress = clamp(currentDirectionalDx / CONFIG.TRIGGER_DISTANCE_PX, 0, 1);
 
-    const y = clamp(
-      startY - size / 2,
-      CONFIG.INDICATOR_MARGIN_Y_PX,
-      Math.max(CONFIG.INDICATOR_MARGIN_Y_PX, height - CONFIG.INDICATOR_MARGIN_Y_PX - size)
-    );
+    const y = (height - size) / 2;
 
     const x =
       direction === "back"
         ? -size + travel
         : width - travel;
 
-    const scale = isArmed ? 1.08 : 0.8 + 0.2 * progress;
+    const scale = isArmed ? 1.04 : 0.85 + 0.15 * progress;
     const opacity = clamp(progress * 1.35, 0.15, 1);
 
     indicatorPill.classList.remove("retracting");
@@ -349,17 +412,13 @@
 
     const { width, height } = getViewportSize();
     const size = CONFIG.INDICATOR_SIZE_PX;
-    const y = clamp(
-      startY - size / 2,
-      CONFIG.INDICATOR_MARGIN_Y_PX,
-      Math.max(CONFIG.INDICATOR_MARGIN_Y_PX, height - CONFIG.INDICATOR_MARGIN_Y_PX - size)
-    );
+    const y = (height - size) / 2;
     const offscreenX = direction === "forward" ? width + size : -size * 1.5;
 
     indicatorPill.classList.toggle("retracting", !immediate);
     indicatorPill.classList.remove("armed");
     indicatorPill.style.opacity = "0";
-    indicatorPill.style.transform = `translate3d(${offscreenX.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(0.75)`;
+    indicatorPill.style.transform = `translate3d(${offscreenX.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(0.8)`;
 
     if (immediate) {
       indicatorPill.classList.remove("retracting");
@@ -441,6 +500,10 @@
     ) {
       candidateDirection = "forward";
     } else {
+      return;
+    }
+
+    if (!canNavigate(candidateDirection)) {
       return;
     }
 
@@ -545,8 +608,10 @@
 
     if (shouldNavigate) {
       if (navDirection === "back") {
+        leftViaBack = true;
         window.history.back();
       } else if (navDirection === "forward") {
+        leftViaBack = false;
         window.history.forward();
       }
     }
@@ -566,8 +631,27 @@
     }
   }
 
+  function onPageShow(event) {
+    if (event.persisted) {
+      // Restored from bfcache: if we left this page moving forward (not via back),
+      // there is now a forward history entry even if it was cross-origin.
+      if (!leftViaBack) {
+        hasCrossOriginForward = true;
+      }
+      leftViaBack = false;
+    }
+  }
+
   window.addEventListener("touchstart", onTouchStart, { passive: true });
   window.addEventListener("pagehide", onPageVisibilityOrHide, { passive: true });
+  window.addEventListener("pageshow", onPageShow, { passive: true });
+  if (window.navigation && typeof window.navigation.addEventListener === "function") {
+    window.navigation.addEventListener("currententrychange", (event) => {
+      if (event && event.navigationType === "push") {
+        hasCrossOriginForward = false;
+      }
+    });
+  }
   document.addEventListener(
     "visibilitychange",
     () => {

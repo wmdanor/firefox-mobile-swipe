@@ -115,11 +115,21 @@ function createMockBrowser(options = {}) {
       },
     },
     history: {
+      length: options.historyLength ?? 2,
       back: () => {
         backCount += 1;
       },
       forward: () => {
         forwardCount += 1;
+      },
+    },
+    navigation: {
+      canGoBack: options.canGoBack ?? true,
+      canGoForward: options.canGoForward ?? false,
+      activation: options.activation ?? { navigationType: "push", from: null },
+      addEventListener: (type, fn) => {
+        if (!windowListeners.has(`nav:${type}`)) windowListeners.set(`nav:${type}`, new Set());
+        windowListeners.get(`nav:${type}`).add(fn);
       },
     },
     getSelection: () => ({ isCollapsed: selectionCollapsed }),
@@ -227,26 +237,36 @@ test("manifest.json adheres to minimal MV3 Firefox Android requirements", () => 
   assert.ok(manifest.browser_specific_settings.gecko_android);
 });
 
-test("swipe right from left edge navigates back and mounts closed Shadow DOM", () => {
-  const env = createMockBrowser();
-  env.dispatch("touchstart", env.touchEvent([touch(24, 400)]));
+test("swipe right from left edge navigates back, centers vertically, and mounts closed Shadow DOM", () => {
+  const env = createMockBrowser({ height: 800 });
+  env.dispatch("touchstart", env.touchEvent([touch(24, 140)]));
   assert.equal(env.hasActiveMoveListener(), true);
 
-  env.dispatch("touchmove", env.touchEvent([touch(60, 402)]));
-  env.dispatch("touchmove", env.touchEvent([touch(150, 404)]));
+  env.dispatch("touchmove", env.touchEvent([touch(60, 142)]));
+  env.dispatch("touchmove", env.touchEvent([touch(150, 144)]));
   env.flushRaf();
 
   assert.equal(env.rootEl.children.length, 1);
   assert.equal(env.rootEl.children[0]._shadow.mode, "closed");
+  const pill = env.rootEl.children[0]._shadow.children[1];
+  // Centered vertically on 800px viewport with 44px pill: (800 - 44) / 2 = 378.0px
+  assert.match(pill.style.transform, /, 378\.0px, 0\)/);
 
-  env.dispatch("touchend", env.touchEvent([], [touch(150, 404)]));
+  env.dispatch("touchend", env.touchEvent([], [touch(150, 144)]));
   assert.equal(env.backCount, 1);
   assert.equal(env.forwardCount, 0);
   assert.equal(env.hasActiveMoveListener(), false);
 });
 
-test("swipe left from right edge navigates forward", () => {
-  const env = createMockBrowser();
+test("swipe left from right edge is suppressed when there is no forward history", () => {
+  const env = createMockBrowser({ canGoForward: false, historyLength: 2 });
+  env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
+  assert.equal(env.hasActiveMoveListener(), false);
+  assert.equal(env.rootEl.children.length, 0);
+});
+
+test("swipe left from right edge navigates forward when forward history exists", () => {
+  const env = createMockBrowser({ canGoForward: true, historyLength: 2 });
   env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
   env.dispatch("touchmove", env.touchEvent([touch(330, 400)]));
   env.dispatch("touchmove", env.touchEvent([touch(250, 400)]));
@@ -254,6 +274,16 @@ test("swipe left from right edge navigates forward", () => {
 
   assert.equal(env.forwardCount, 1);
   assert.equal(env.backCount, 0);
+});
+
+test("cross-origin bfcache restore enables forward swipe cleanly", () => {
+  const env = createMockBrowser({ canGoForward: false, historyLength: 2 });
+  env.dispatch("pageshow", { persisted: true });
+  env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
+  assert.equal(env.hasActiveMoveListener(), true);
+  env.dispatch("touchmove", env.touchEvent([touch(250, 400)]));
+  env.dispatch("touchend", env.touchEvent([], [touch(250, 400)]));
+  assert.equal(env.forwardCount, 1);
 });
 
 test("reversing gesture before release cancels navigation", () => {

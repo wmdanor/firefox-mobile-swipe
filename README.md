@@ -42,7 +42,6 @@ All gesture thresholds and activation areas are defined in the `CONFIG` object a
 | `REVERSE_CANCEL_PX` | `28` | Pull-back distance from peak travel that cancels an armed gesture before release. |
 | `MAX_VIEWPORT_SCALE` | `1.05` | Disables edge swipe when `visualViewport.scale` exceeds this value (pinch-zoomed). |
 | `INDICATOR_SIZE_PX` | `44` | Diameter of the circular directional indicator pill (CSS px). |
-| `INDICATOR_MARGIN_Y_PX` | `72` | Vertical clamp margin from top/bottom edges for the indicator pill (CSS px). |
 | `RETRACT_DURATION_MS` | `180` | Retract animation duration on cancel/release (ms). |
 
 ## Android System Gestures & Firefox API Limitations
