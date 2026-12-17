@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-test:
+    name: Validate & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify zero third-party dependencies
+        run: |
+          if [ -f package.json ] || [ -f package-lock.json ] || [ -f yarn.lock ] || [ -f pnpm-lock.yaml ] || [ -d node_modules ]; then
+            echo "Error: Third-party dependency manifests or node_modules are forbidden."
+            exit 1
+          fi
+
+      - name: Validate manifest JSON and SVG icon
+        run: |
+          jq empty extension/manifest.json
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('extension/icons/icon.svg')"
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check extension/content.js
+          node --check tests/gesture.test.mjs
+
+      - name: Security hygiene check
+        run: |
+          if grep -rnE "innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|fetch\(|XMLHttpRequest|WebSocket|sendBeacon|localStorage|sessionStorage|indexedDB|document\.cookie|update_url" extension/; then
+            echo "Error: Forbidden API or pattern detected in extension/."
+            exit 1
+          fi
+
+      - name: Run automated gesture and manifest tests
+        run: node --test tests/gesture.test.mjs
+
+      - name: Verify XPI packaging
+        run: |
+          (cd extension && zip -r -FS ../firefox-mobile-swipe.xpi manifest.json content.js icons/icon.svg)
+          unzip -t firefox-mobile-swipe.xpi
+          FILES=$(unzip -Z1 firefox-mobile-swipe.xpi | sort)
+          EXPECTED=$(printf "content.js\nicons/icon.svg\nmanifest.json")
+          if [ "$FILES" != "$EXPECTED" ]; then
+            echo "Unexpected archive contents:"
+            echo "$FILES"
+            exit 1
+          fi
+          rm -f firefox-mobile-swipe.xpi
