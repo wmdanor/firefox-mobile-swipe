@@ -48,6 +48,7 @@
 
   // --- History availability tracking (in-memory only, zero storage) ---
   let leftViaBack = false;
+  let hasCrossOriginBack = detectInitialCrossOriginBack();
   let hasCrossOriginForward = detectInitialCrossOriginForward();
 
   // --- Gesture state ---
@@ -76,6 +77,40 @@
   let savedRootOverflowX = "";
   let savedRootOverscroll = "";
 
+  function hasCrossOriginEntries() {
+    if (!window.history) {
+      return false;
+    }
+    const nav = window.navigation;
+    if (nav && typeof nav.entries === "function") {
+      try {
+        return window.history.length > nav.entries().length;
+      } catch (_) {
+        return true;
+      }
+    }
+    return true;
+  }
+
+  function detectInitialCrossOriginBack() {
+    if (window.history && window.history.length <= 1) {
+      return false;
+    }
+    const nav = window.navigation;
+    if (nav && typeof nav.canGoBack === "boolean") {
+      if (nav.canGoBack) {
+        return true;
+      }
+      if (!hasCrossOriginEntries()) {
+        return false;
+      }
+      // Cross-origin entries exist: a push/navigate load sits at the tip of history,
+      // so entries exist behind it; a cross-origin traverse may also have back entries.
+      return true;
+    }
+    return !window.history || window.history.length > 1;
+  }
+
   function detectInitialCrossOriginForward() {
     if (window.history && window.history.length <= 1) {
       return false;
@@ -84,6 +119,9 @@
     if (nav && typeof nav.canGoForward === "boolean") {
       if (nav.canGoForward) {
         return true;
+      }
+      if (!hasCrossOriginEntries()) {
+        return false;
       }
       // Navigation API only reports same-origin entries; if this document loaded
       // via a cross-origin back/forward traverse, activation.from is null.
@@ -112,29 +150,33 @@
   }
 
   function canNavigate(candidateDirection) {
+    if (window.history && window.history.length <= 1) {
+      return false;
+    }
+
+    const nav = window.navigation;
     if (candidateDirection === "forward") {
-      if (window.history && window.history.length <= 1) {
-        return false;
-      }
-      if (
-        window.navigation &&
-        typeof window.navigation.canGoForward === "boolean" &&
-        window.navigation.canGoForward
-      ) {
-        return true;
+      if (nav && typeof nav.canGoForward === "boolean") {
+        if (nav.canGoForward) {
+          return true;
+        }
+        if (!hasCrossOriginEntries()) {
+          return false;
+        }
       }
       return hasCrossOriginForward;
     }
 
     if (candidateDirection === "back") {
-      if (
-        window.navigation &&
-        typeof window.navigation.canGoBack === "boolean" &&
-        window.navigation.canGoBack
-      ) {
-        return true;
+      if (nav && typeof nav.canGoBack === "boolean") {
+        if (nav.canGoBack) {
+          return true;
+        }
+        if (!hasCrossOriginEntries()) {
+          return false;
+        }
       }
-      return !window.history || window.history.length > 1;
+      return hasCrossOriginBack;
     }
 
     return false;

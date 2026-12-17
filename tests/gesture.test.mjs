@@ -135,6 +135,8 @@ function createMockBrowser(options = {}) {
       canGoBack: options.canGoBack ?? true,
       canGoForward: options.canGoForward ?? false,
       activation: options.activation ?? { navigationType: "push", from: null },
+      entries: () =>
+        Array.from({ length: options.entriesLength ?? (options.historyLength ?? 2) }),
       addEventListener: (type, fn) => {
         if (!windowListeners.has(`nav:${type}`)) windowListeners.set(`nav:${type}`, new Set());
         windowListeners.get(`nav:${type}`).add(fn);
@@ -305,8 +307,48 @@ test("swipe left from right edge navigates forward when forward history exists",
   assert.equal(env.backCount, 0);
 });
 
+test("swipe right from left edge is suppressed when there is no back history (fresh tab or index 0)", () => {
+  // Fresh tab (history.length === 1)
+  const fresh = createMockBrowser({ historyLength: 1, canGoBack: false });
+  fresh.dispatch("touchstart", fresh.touchEvent([touch(20, 400)]));
+  const freshMove = fresh.touchEvent([touch(150, 400)]);
+  fresh.dispatch("touchmove", freshMove);
+  assert.equal(freshMove.defaultPrevented, false);
+  assert.equal(fresh.rootEl.children.length, 0);
+
+  // Same-origin tab returned to index 0 (history.length === 2, entries.length === 2, canGoBack === false)
+  const atStart = createMockBrowser({
+    historyLength: 2,
+    entriesLength: 2,
+    canGoBack: false,
+    canGoForward: true,
+  });
+  atStart.dispatch("touchstart", atStart.touchEvent([touch(20, 400)]));
+  const startMove = atStart.touchEvent([touch(150, 400)]);
+  atStart.dispatch("touchmove", startMove);
+  assert.equal(startMove.defaultPrevented, false);
+  assert.equal(atStart.rootEl.children.length, 0);
+});
+
+test("swipe right from left edge navigates back across origins when cross-origin back entry exists", () => {
+  const env = createMockBrowser({
+    historyLength: 2,
+    entriesLength: 1,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
+  env.dispatch("touchmove", env.touchEvent([touch(150, 400)]));
+  env.dispatch("touchend", env.touchEvent([], [touch(150, 400)]));
+  assert.equal(env.backCount, 1);
+});
+
 test("cross-origin bfcache restore enables forward swipe cleanly", () => {
-  const env = createMockBrowser({ canGoForward: false, historyLength: 2 });
+  const env = createMockBrowser({
+    canGoForward: false,
+    historyLength: 2,
+    entriesLength: 1,
+  });
   env.dispatch("pageshow", { persisted: true });
   env.dispatch("touchstart", env.touchEvent([touch(372, 400)]));
   env.dispatch("touchmove", env.touchEvent([touch(250, 400)]));
