@@ -213,6 +213,7 @@ const touch = (x, y, id = 1) => ({ identifier: id, clientX: x, clientY: y });
 test("manifest.json adheres to minimal MV3 Firefox Android requirements", () => {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
   assert.equal(manifest.manifest_version, 3);
+  assert.doesNotMatch(manifest.name, /\b(firefox|mozilla)\b/i);
   assert.equal(manifest.permissions, undefined);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.background, undefined);
