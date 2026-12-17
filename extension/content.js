@@ -1,0 +1,580 @@
+(() => {
+  "use strict";
+
+  // Only run in the top-level document and prevent duplicate initialization.
+  if (window !== window.top || window.__firefoxMobileSwipeLoaded) {
+    return;
+  }
+  Object.defineProperty(window, "__firefoxMobileSwipeLoaded", {
+    value: true,
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+
+  /**
+   * Configurable gesture thresholds and activation areas (all distances in CSS px).
+   *
+   * Android Gesture Navigation note:
+   * Android's OS-level back gesture claims a thin strip (~16-32dp) along both
+   * screen edges. Keeping EDGE_INSET_PX at 0 and EDGE_ZONE_WIDTH_PX at 72 lets
+   * 3-button navigation users swipe from the bezel while gesture-navigation users
+   * can start slightly inward past the OS strip. Increase EDGE_INSET_PX (e.g. 24)
+   * if you want to explicitly exclude the outer OS edge strip.
+   */
+  const CONFIG = Object.freeze({
+    EDGE_INSET_PX: 0,
+    EDGE_ZONE_WIDTH_PX: 72,
+    TOP_EXCLUDED_PX: 0,
+    BOTTOM_EXCLUDED_PX: 0,
+
+    LOCK_DISTANCE_PX: 16,
+    TRIGGER_DISTANCE_PX: 100,
+    MAX_VISUAL_TRAVEL_PX: 72,
+
+    DIRECTION_RATIO: 1.6,
+    VERTICAL_CANCEL_PX: 18,
+    REVERSE_CANCEL_PX: 28,
+
+    MAX_VIEWPORT_SCALE: 1.05,
+    INDICATOR_SIZE_PX: 44,
+    INDICATOR_MARGIN_Y_PX: 72,
+    RETRACT_DURATION_MS: 180,
+  });
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  // --- Gesture state ---
+  let state = "idle"; // "idle" | "pending" | "active"
+  let direction = null; // "back" | "forward" | null
+  let activeTouchId = null;
+  let startX = 0;
+  let startY = 0;
+  let currentDirectionalDx = 0;
+  let maxDirectionalDx = 0;
+  let isArmed = false;
+  let rafId = 0;
+
+  // --- Indicator UI (lazily mounted in a closed Shadow DOM) ---
+  let indicatorHost = null;
+  let indicatorPill = null;
+  let indicatorPath = null;
+  let hideTimerId = 0;
+
+  function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+  }
+
+  function getViewportSize() {
+    if (window.visualViewport) {
+      return {
+        width: window.visualViewport.width,
+        height: window.visualViewport.height,
+      };
+    }
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    };
+  }
+
+  function isPinchZoomed() {
+    return Boolean(
+      window.visualViewport &&
+        window.visualViewport.scale > CONFIG.MAX_VIEWPORT_SCALE
+    );
+  }
+
+  function hasActiveTextSelection() {
+    const selection = window.getSelection();
+    return Boolean(selection && !selection.isCollapsed);
+  }
+
+  function getParentElementCrossingShadow(node) {
+    if (!node) {
+      return null;
+    }
+    if (node.parentElement) {
+      return node.parentElement;
+    }
+    const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+    if (root && root instanceof ShadowRoot && root.host) {
+      return root.host;
+    }
+    return null;
+  }
+
+  /**
+   * Returns true if the touch target or any ancestor should own horizontal
+   * gestures (horizontally scrollable containers, carousels, sliders, editors).
+   */
+  function hasConflictingAncestor(target, swipeDirection) {
+    let el = target instanceof Element ? target : getParentElementCrossingShadow(target);
+
+    while (el) {
+      // Native horizontal range sliders, editable regions, and focused text inputs.
+      if (el.tagName === "INPUT" && el.type === "range") {
+        return true;
+      }
+      if (el.isContentEditable) {
+        return true;
+      }
+      if (
+        el === document.activeElement &&
+        (el.tagName === "INPUT" || el.tagName === "TEXTAREA")
+      ) {
+        return true;
+      }
+
+      const style = window.getComputedStyle(el);
+
+      // Respect explicit CSS touch-action declarations used by carousels,
+      // maps, drawing surfaces, and custom swipe widgets.
+      const touchAction = style.touchAction || "";
+      if (touchAction) {
+        const tokens = touchAction.split(/\s+/);
+        if (tokens.includes("none")) {
+          return true;
+        }
+        const isRoot = el === document.documentElement || el === document.body;
+        if (!isRoot && tokens.includes("pan-y") && !tokens.includes("pan-x")) {
+          return true;
+        }
+      }
+
+      // Check horizontally scrollable containers in the intended swipe direction.
+      const overflowX = style.overflowX;
+      if (
+        (overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay") &&
+        el.scrollWidth > el.clientWidth + 1
+      ) {
+        const maxScroll = el.scrollWidth - el.clientWidth;
+        const isRtl = style.direction === "rtl";
+
+        if (swipeDirection === "back") {
+          // Swiping right reveals content to the left of the container.
+          const canScrollLeft = isRtl
+            ? Math.abs(el.scrollLeft) < maxScroll - 1
+            : el.scrollLeft > 1;
+          if (canScrollLeft) {
+            return true;
+          }
+        } else {
+          // Swiping left reveals content to the right of the container.
+          const canScrollRight = isRtl
+            ? el.scrollLeft < -1
+            : el.scrollLeft < maxScroll - 1;
+          if (canScrollRight) {
+            return true;
+          }
+        }
+      }
+
+      el = getParentElementCrossingShadow(el);
+    }
+
+    return false;
+  }
+
+  function ensureIndicator() {
+    if (indicatorHost && indicatorHost.isConnected) {
+      return;
+    }
+    if (!(document.documentElement instanceof HTMLElement)) {
+      return;
+    }
+
+    indicatorHost = document.createElement("div");
+    indicatorHost.setAttribute("aria-hidden", "true");
+    indicatorHost.style.cssText =
+      "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:layout style paint;";
+
+    const shadow = indicatorHost.attachShadow({ mode: "closed" });
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `
+      :host {
+        all: initial;
+      }
+      .pill {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: ${CONFIG.INDICATOR_SIZE_PX}px;
+        height: ${CONFIG.INDICATOR_SIZE_PX}px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 255, 255, 0.94);
+        color: #1e293b;
+        box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(0, 0, 0, 0.08);
+        opacity: 0;
+        transform: translate3d(-100px, 0, 0) scale(0.8);
+        will-change: transform, opacity;
+        pointer-events: none;
+        user-select: none;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+      .pill.armed {
+        background: #0060df;
+        color: #ffffff;
+        box-shadow: 0 4px 16px rgba(0, 96, 223, 0.42);
+      }
+      .pill.retracting {
+        transition: transform ${CONFIG.RETRACT_DURATION_MS}ms ease-out,
+          opacity ${CONFIG.RETRACT_DURATION_MS}ms ease-out,
+          background-color 120ms ease,
+          color 120ms ease;
+      }
+      .pill svg {
+        width: 22px;
+        height: 22px;
+        display: block;
+      }
+      @media (prefers-color-scheme: dark) {
+        .pill {
+          background: rgba(30, 41, 59, 0.94);
+          color: #f8fafc;
+          box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.12);
+        }
+        .pill.armed {
+          background: #38bdf8;
+          color: #0f172a;
+          box-shadow: 0 4px 16px rgba(56, 189, 248, 0.45);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .pill,
+        .pill.retracting {
+          transition: none;
+        }
+      }
+    `;
+
+    indicatorPill = document.createElement("div");
+    indicatorPill.className = "pill";
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+
+    indicatorPath = document.createElementNS(SVG_NS, "path");
+    svg.appendChild(indicatorPath);
+    indicatorPill.appendChild(svg);
+
+    shadow.appendChild(styleEl);
+    shadow.appendChild(indicatorPill);
+
+    (document.documentElement || document.body).appendChild(indicatorHost);
+  }
+
+  function setIndicatorArrow(swipeDirection) {
+    if (!indicatorPath) {
+      return;
+    }
+    // Back (left edge -> swipe right): left-pointing arrow.
+    // Forward (right edge -> swipe left): right-pointing arrow.
+    indicatorPath.setAttribute(
+      "d",
+      swipeDirection === "back"
+        ? "M15 6 L9 12 L15 18"
+        : "M9 6 L15 12 L9 18"
+    );
+  }
+
+  function computeRubberBandTravel(dx) {
+    if (dx <= 0) {
+      return 0;
+    }
+    const ratio = dx / CONFIG.TRIGGER_DISTANCE_PX;
+    // Linear up to trigger threshold, logarithmic resistance beyond it.
+    const eased = ratio <= 1 ? ratio : 1 + Math.log1p(ratio - 1) * 0.28;
+    return Math.min(eased * CONFIG.MAX_VISUAL_TRAVEL_PX, CONFIG.MAX_VISUAL_TRAVEL_PX * 1.25);
+  }
+
+  function renderIndicator() {
+    rafId = 0;
+    if (state !== "active" || !indicatorPill) {
+      return;
+    }
+
+    const { width, height } = getViewportSize();
+    const size = CONFIG.INDICATOR_SIZE_PX;
+    const travel = computeRubberBandTravel(currentDirectionalDx);
+    const progress = clamp(currentDirectionalDx / CONFIG.TRIGGER_DISTANCE_PX, 0, 1);
+
+    const y = clamp(
+      startY - size / 2,
+      CONFIG.INDICATOR_MARGIN_Y_PX,
+      Math.max(CONFIG.INDICATOR_MARGIN_Y_PX, height - CONFIG.INDICATOR_MARGIN_Y_PX - size)
+    );
+
+    const x =
+      direction === "back"
+        ? -size + travel
+        : width - travel;
+
+    const scale = isArmed ? 1.08 : 0.8 + 0.2 * progress;
+    const opacity = clamp(progress * 1.35, 0.15, 1);
+
+    indicatorPill.classList.remove("retracting");
+    indicatorPill.classList.toggle("armed", isArmed);
+    indicatorPill.style.opacity = String(opacity);
+    indicatorPill.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+  }
+
+  function scheduleRender() {
+    if (!rafId) {
+      rafId = window.requestAnimationFrame(renderIndicator);
+    }
+  }
+
+  function hideIndicator(immediate) {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (hideTimerId) {
+      window.clearTimeout(hideTimerId);
+      hideTimerId = 0;
+    }
+    if (!indicatorPill) {
+      return;
+    }
+
+    const { width, height } = getViewportSize();
+    const size = CONFIG.INDICATOR_SIZE_PX;
+    const y = clamp(
+      startY - size / 2,
+      CONFIG.INDICATOR_MARGIN_Y_PX,
+      Math.max(CONFIG.INDICATOR_MARGIN_Y_PX, height - CONFIG.INDICATOR_MARGIN_Y_PX - size)
+    );
+    const offscreenX = direction === "forward" ? width + size : -size * 1.5;
+
+    indicatorPill.classList.toggle("retracting", !immediate);
+    indicatorPill.classList.remove("armed");
+    indicatorPill.style.opacity = "0";
+    indicatorPill.style.transform = `translate3d(${offscreenX.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(0.75)`;
+
+    if (immediate) {
+      indicatorPill.classList.remove("retracting");
+    } else {
+      hideTimerId = window.setTimeout(() => {
+        hideTimerId = 0;
+        if (indicatorPill) {
+          indicatorPill.classList.remove("retracting");
+        }
+      }, CONFIG.RETRACT_DURATION_MS + 20);
+    }
+  }
+
+  function findActiveTouch(touchList) {
+    for (let i = 0; i < touchList.length; i += 1) {
+      if (touchList[i].identifier === activeTouchId) {
+        return touchList[i];
+      }
+    }
+    return null;
+  }
+
+  function detachActiveListeners() {
+    window.removeEventListener("touchmove", onTouchMove, false);
+    window.removeEventListener("touchend", onTouchEnd, false);
+    window.removeEventListener("touchcancel", onTouchCancel, false);
+  }
+
+  function resetGesture(immediateHide) {
+    const wasActive = state === "active";
+    detachActiveListeners();
+    if (wasActive) {
+      hideIndicator(immediateHide);
+    }
+    state = "idle";
+    direction = null;
+    activeTouchId = null;
+    currentDirectionalDx = 0;
+    maxDirectionalDx = 0;
+    isArmed = false;
+  }
+
+  function onTouchStart(event) {
+    // Abort any in-progress gesture if a second finger touches down (multitouch / pinch).
+    if (event.touches.length !== 1) {
+      if (state !== "idle") {
+        resetGesture(false);
+      }
+      return;
+    }
+
+    if (state !== "idle") {
+      resetGesture(true);
+    }
+
+    if (event.defaultPrevented || isPinchZoomed() || hasActiveTextSelection()) {
+      return;
+    }
+
+    const touch = event.touches[0];
+    const { width, height } = getViewportSize();
+
+    if (
+      touch.clientY < CONFIG.TOP_EXCLUDED_PX ||
+      touch.clientY > height - CONFIG.BOTTOM_EXCLUDED_PX
+    ) {
+      return;
+    }
+
+    let candidateDirection = null;
+    if (
+      touch.clientX >= CONFIG.EDGE_INSET_PX &&
+      touch.clientX <= CONFIG.EDGE_INSET_PX + CONFIG.EDGE_ZONE_WIDTH_PX
+    ) {
+      candidateDirection = "back";
+    } else if (
+      touch.clientX <= width - CONFIG.EDGE_INSET_PX &&
+      touch.clientX >= width - CONFIG.EDGE_INSET_PX - CONFIG.EDGE_ZONE_WIDTH_PX
+    ) {
+      candidateDirection = "forward";
+    } else {
+      return;
+    }
+
+    if (hasConflictingAncestor(event.target, candidateDirection)) {
+      return;
+    }
+
+    state = "pending";
+    direction = candidateDirection;
+    activeTouchId = touch.identifier;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    currentDirectionalDx = 0;
+    maxDirectionalDx = 0;
+    isArmed = false;
+
+    // Attach touchmove only while an edge gesture is actually being tracked so
+    // normal page scrolling retains full passive APZ performance.
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchCancel, { passive: true });
+  }
+
+  function onTouchMove(event) {
+    if (state === "idle") {
+      return;
+    }
+
+    if (event.touches.length !== 1) {
+      resetGesture(false);
+      return;
+    }
+
+    const touch = findActiveTouch(event.touches);
+    if (!touch) {
+      resetGesture(false);
+      return;
+    }
+
+    const dx = touch.clientX - startX;
+    const dy = touch.clientY - startY;
+    const absDy = Math.abs(dy);
+    const directionalDx = direction === "back" ? dx : -dx;
+
+    if (state === "pending") {
+      // Respect page-handled drags, text selection, vertical scrolling, or wrong-way movement.
+      if (
+        event.defaultPrevented ||
+        hasActiveTextSelection() ||
+        absDy > CONFIG.VERTICAL_CANCEL_PX ||
+        directionalDx < -CONFIG.LOCK_DISTANCE_PX
+      ) {
+        resetGesture(true);
+        return;
+      }
+
+      if (directionalDx >= CONFIG.LOCK_DISTANCE_PX) {
+        if (directionalDx < absDy * CONFIG.DIRECTION_RATIO) {
+          resetGesture(true);
+          return;
+        }
+
+        state = "active";
+        ensureIndicator();
+        setIndicatorArrow(direction);
+      } else {
+        return;
+      }
+    }
+
+    // Active state: prevent vertical/horizontal scroll drift while dragging indicator.
+    if (event.cancelable) {
+      event.preventDefault();
+    }
+
+    currentDirectionalDx = Math.max(0, directionalDx);
+    if (currentDirectionalDx > maxDirectionalDx) {
+      maxDirectionalDx = currentDirectionalDx;
+    }
+
+    const reversedFromPeak = maxDirectionalDx - currentDirectionalDx >= CONFIG.REVERSE_CANCEL_PX;
+    isArmed =
+      currentDirectionalDx >= CONFIG.TRIGGER_DISTANCE_PX && !reversedFromPeak;
+
+    scheduleRender();
+  }
+
+  function onTouchEnd(event) {
+    if (state === "idle") {
+      return;
+    }
+
+    // Only react when our tracked finger lifts.
+    if (!findActiveTouch(event.changedTouches)) {
+      return;
+    }
+
+    const shouldNavigate = state === "active" && isArmed;
+    const navDirection = direction;
+
+    resetGesture(false);
+
+    if (shouldNavigate) {
+      if (navDirection === "back") {
+        window.history.back();
+      } else if (navDirection === "forward") {
+        window.history.forward();
+      }
+    }
+  }
+
+  function onTouchCancel() {
+    if (state !== "idle") {
+      resetGesture(true);
+    }
+  }
+
+  function onPageVisibilityOrHide() {
+    if (state !== "idle") {
+      resetGesture(true);
+    } else if (indicatorPill) {
+      hideIndicator(true);
+    }
+  }
+
+  window.addEventListener("touchstart", onTouchStart, { passive: true });
+  window.addEventListener("pagehide", onPageVisibilityOrHide, { passive: true });
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.hidden) {
+        onPageVisibilityOrHide();
+      }
+    },
+    { passive: true }
+  );
+})();
