@@ -39,6 +39,7 @@ function createMockBrowser(options = {}) {
         transition: "",
         willChange: "",
         overflowX: "",
+        overscrollBehavior: "",
       };
       this.className = "";
       this._classes = new Set();
@@ -199,7 +200,7 @@ function createMockBrowser(options = {}) {
       touches,
       changedTouches: changedTouches || touches,
       target,
-      cancelable: true,
+      cancelable: extra.cancelable ?? true,
       get defaultPrevented() {
         return prevented || Boolean(extra.defaultPrevented);
       },
@@ -433,4 +434,25 @@ test("does not initialize inside iframes", () => {
   const move = env.touchEvent([touch(150, 400)]);
   env.dispatch("touchmove", move);
   assert.equal(move.defaultPrevented, false);
+});
+
+test("claims scroll early on small horizontal edge move before LOCK_DISTANCE_PX", () => {
+  const env = createMockBrowser();
+  env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
+  const earlyMove = env.touchEvent([touch(25, 401)]);
+  env.dispatch("touchmove", earlyMove);
+  assert.equal(earlyMove.defaultPrevented, true);
+  assert.equal(env.rootEl.children.length, 0);
+});
+
+test("aborts cleanly if browser already claimed scroll (cancelable === false)", () => {
+  const env = createMockBrowser();
+  env.dispatch("touchstart", env.touchEvent([touch(20, 400)]));
+  const scrollingMove = env.touchEvent([touch(150, 400)], null, env.bodyEl, {
+    cancelable: false,
+  });
+  env.dispatch("touchmove", scrollingMove);
+  env.dispatch("touchend", env.touchEvent([], [touch(150, 400)]));
+  assert.equal(env.backCount, 0);
+  assert.equal(env.rootEl.children.length, 0);
 });

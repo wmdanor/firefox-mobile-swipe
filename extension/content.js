@@ -28,13 +28,14 @@
     TOP_EXCLUDED_PX: 0,
     BOTTOM_EXCLUDED_PX: 0,
 
+    PRELOCK_PREVENT_PX: 4,
     LOCK_DISTANCE_PX: 10,
     TRIGGER_DISTANCE_PX: 100,
     MAX_VISUAL_TRAVEL_PX: 64,
     PAGE_SLIDE_MAX_PX: 48,
 
     DIRECTION_RATIO: 1.5,
-    VERTICAL_CANCEL_PX: 18,
+    VERTICAL_CANCEL_PX: 10,
     REVERSE_CANCEL_PX: 28,
 
     MAX_VIEWPORT_SCALE: 1.05,
@@ -73,6 +74,7 @@
   let savedBodyTransition = "";
   let savedBodyWillChange = "";
   let savedRootOverflowX = "";
+  let savedRootOverscroll = "";
 
   function detectInitialCrossOriginForward() {
     if (window.history && window.history.length <= 1) {
@@ -409,7 +411,9 @@
       savedBodyTransition = body.style.transition;
       savedBodyWillChange = body.style.willChange;
       savedRootOverflowX = root.style.overflowX;
+      savedRootOverscroll = root.style.overscrollBehavior;
       root.style.overflowX = "clip";
+      root.style.overscrollBehavior = "none";
       body.style.willChange = "transform";
       pageSlideActive = true;
     }
@@ -437,6 +441,7 @@
     }
     if (root instanceof HTMLElement) {
       root.style.overflowX = savedRootOverflowX;
+      root.style.overscrollBehavior = savedRootOverscroll;
     }
     pageSlideActive = false;
   }
@@ -645,15 +650,26 @@
     const directionalDx = direction === "back" ? dx : -dx;
 
     if (state === "pending") {
-      // Respect page-handled drags, text selection, vertical scrolling, or wrong-way movement.
+      // Respect page-handled drags, already-started browser scrolls, text selection,
+      // vertical scrolling, or wrong-way movement.
       if (
         event.defaultPrevented ||
+        !event.cancelable ||
         hasActiveTextSelection() ||
         absDy > CONFIG.VERTICAL_CANCEL_PX ||
         directionalDx < -CONFIG.LOCK_DISTANCE_PX
       ) {
         resetGesture(true, null);
         return;
+      }
+
+      // Claim the touch sequence early once horizontal intent is clear so Gecko APZ
+      // does not hand the gesture off to compositor scrolling before LOCK_DISTANCE_PX.
+      if (
+        directionalDx >= CONFIG.PRELOCK_PREVENT_PX &&
+        directionalDx >= absDy * CONFIG.DIRECTION_RATIO
+      ) {
+        event.preventDefault();
       }
 
       if (directionalDx >= CONFIG.LOCK_DISTANCE_PX) {

@@ -34,12 +34,13 @@ All gesture thresholds and activation areas are defined in the `CONFIG` object a
 | `EDGE_ZONE_WIDTH_PX` | `72` | Width of the left/right activation band (CSS px). |
 | `TOP_EXCLUDED_PX` | `0` | Optional excluded band at the top of the viewport (CSS px). |
 | `BOTTOM_EXCLUDED_PX` | `0` | Optional excluded band at the bottom of the viewport (CSS px). |
+| `PRELOCK_PREVENT_PX` | `4` | Early horizontal travel threshold to prevent browser scroll takeover before lock-in. |
 | `LOCK_DISTANCE_PX` | `10` | Horizontal travel before locking into a swipe and showing the indicator. |
 | `TRIGGER_DISTANCE_PX` | `100` | Horizontal travel required to arm navigation. |
 | `MAX_VISUAL_TRAVEL_PX` | `64` | Maximum horizontal slide distance of the indicator pill (with rubber-band resistance beyond trigger). |
 | `PAGE_SLIDE_MAX_PX` | `48` | Maximum horizontal shift of the page during an active swipe (CSS px; set `0` to disable). |
 | `DIRECTION_RATIO` | `1.5` | Required `\|dx\| / \|dy\|` ratio to lock horizontally instead of scrolling vertically. |
-| `VERTICAL_CANCEL_PX` | `18` | Vertical drift before lock-in that aborts the gesture immediately. |
+| `VERTICAL_CANCEL_PX` | `10` | Vertical drift before lock-in that aborts the gesture immediately. |
 | `REVERSE_CANCEL_PX` | `28` | Pull-back distance from peak travel that cancels an armed gesture before release. |
 | `MAX_VIEWPORT_SCALE` | `1.05` | Disables edge swipe when `visualViewport.scale` exceeds this value (pinch-zoomed). |
 | `INDICATOR_SIZE_PX` | `36` | Diameter of the circular directional indicator pill (CSS px). |
